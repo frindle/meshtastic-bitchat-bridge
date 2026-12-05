@@ -30,7 +30,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -U platformio
+      # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
+      # which no longer ships SCons.Tool.FortranCommon and breaks every ESP32
+      # link step. 6.1.19 is the last release on SCons 4.8.1.
+      - run: pip install platformio==6.1.19
       - id: list
         working-directory: firmware
         # Board names are never hardcoded here. Upstream Meshtastic already
@@ -72,9 +75,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -U platformio
+      # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
+      # which no longer ships SCons.Tool.FortranCommon and breaks every ESP32
+      # link step. 6.1.19 is the last release on SCons 4.8.1.
+      - run: pip install platformio==6.1.19
+      # The pioarduino ESP32 platform also installs its own PlatformIO ("pioarduino
+      # >=6.1.19") into a private venv and would upgrade to the 6.2.0 line, so
+      # hold that one back too. uv reads the constraint file from UV_CONSTRAINT.
+      - name: Constrain the platform's private PlatformIO
+        run: |
+          echo "pioarduino==6.1.19" > "$RUNNER_TEMP/uv-constraints.txt"
+          echo "UV_CONSTRAINT=$RUNNER_TEMP/uv-constraints.txt" >> "$GITHUB_ENV"
       - name: Build ${{ matrix.env }}
         working-directory: firmware
+        # The arduino-pico framework bundles the iLabs_Hearth library. The
+        # library finder ignores #ifdef, so NodeDB.cpp's <Preferences.h> (inside
+        # an ARCH_ESP32 block) resolves to Hearth, which #errors unless a serial
+        # port is named. Name one; the firmware never calls into Hearth.
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DHEARTH_SERIAL_PORT=Serial1
         run: pio run -e ${{ matrix.env }}
       - name: Upload firmware binary
         if: always()
