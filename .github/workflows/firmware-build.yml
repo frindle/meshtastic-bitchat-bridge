@@ -23,6 +23,7 @@ jobs:
     runs-on: ${{ (vars.CI_HOSTED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     outputs:
       envs: ${{ steps.list.outputs.envs }}
+      hosted: ${{ steps.list.outputs.hosted }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,10 +61,14 @@ jobs:
             matrix=$(python3 bin/generate_ci_matrix.py all --level pr)
           fi
           echo "envs=$(echo "$matrix" | jq -c 'group_by(.platform) | map(sort_by(.board)[0].board)')" >> "$GITHUB_OUTPUT"
+          # ESP32-C3/C6 boards install the RISC-V ESP toolchain, which PlatformIO
+          # stages and then copies; that fills the self-hosted VM's 15 GB disk
+          # ("No space left on device"), so those chips always build on hosted.
+          echo "hosted=$(echo "$matrix" | jq -c '[.[] | select(.platform == "esp32c3" or .platform == "esp32c6") | .board]')" >> "$GITHUB_OUTPUT"
 
   build:
     needs: discover
-    runs-on: ${{ (vars.CI_HOSTED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.CI_HOSTED != 'true' && !contains(fromJSON(needs.discover.outputs.hosted), matrix.env) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
