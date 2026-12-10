@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
