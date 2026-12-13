@@ -1,11 +1,6 @@
 name: Firmware build
 
 on:
-  push:
-    paths:
-      - "firmware"
-      - "firmware/**"
-      - ".github/workflows/firmware-build.yml"
   pull_request:
     paths:
       - "firmware"
