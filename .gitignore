@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+graphify-out/
+.DS_Store
+review_report.txt

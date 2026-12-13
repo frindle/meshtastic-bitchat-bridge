@@ -18,11 +18,17 @@ on:
         type: boolean
         default: false
 
+# A new push to a PR cancels that PR's older run; pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   discover:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.CI_HOSTED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     outputs:
       envs: ${{ steps.list.outputs.envs }}
+      hosted: ${{ steps.list.outputs.hosted }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +36,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install -U platformio
+      # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
+      # which no longer ships SCons.Tool.FortranCommon and breaks every ESP32
+      # link step. 6.1.19 is the last release on SCons 4.8.1.
+      - run: pip install platformio==6.1.19
       - id: list
         working-directory: firmware
         # Board names are never hardcoded here. Upstream Meshtastic already
@@ -57,10 +66,14 @@ jobs:
             matrix=$(python3 bin/generate_ci_matrix.py all --level pr)
           fi
           echo "envs=$(echo "$matrix" | jq -c 'group_by(.platform) | map(sort_by(.board)[0].board)')" >> "$GITHUB_OUTPUT"
+          # ESP32-C3/C6 boards install the RISC-V ESP toolchain, which PlatformIO
+          # stages and then copies; that fills the self-hosted VM's 15 GB disk
+          # ("No space left on device"), so those chips always build on hosted.
+          echo "hosted=$(echo "$matrix" | jq -c '[.[] | select(.platform == "esp32c3" or .platform == "esp32c6") | .board]')" >> "$GITHUB_OUTPUT"
 
   build:
     needs: discover
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.CI_HOSTED != 'true' && !contains(fromJSON(needs.discover.outputs.hosted), matrix.env) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","unraid"]') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -72,15 +85,42 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install -U platformio
+      # Pinned: PlatformIO 6.2.0 requires tool-scons 4.41101 (SCons 4.11.1),
+      # which no longer ships SCons.Tool.FortranCommon and breaks every ESP32
+      # link step. 6.1.19 is the last release on SCons 4.8.1.
+      - run: pip install platformio==6.1.19
+      # The pioarduino ESP32 platform also installs its own PlatformIO ("pioarduino
+      # >=6.1.19") into a private venv and would upgrade to the 6.2.0 line, so
+      # hold that one back too. uv reads the constraint file from UV_CONSTRAINT.
+      - name: Constrain the platform's private PlatformIO
+        run: |
+          echo "pioarduino==6.1.19" > "$RUNNER_TEMP/uv-constraints.txt"
+          echo "UV_CONSTRAINT=$RUNNER_TEMP/uv-constraints.txt" >> "$GITHUB_ENV"
       - name: Build ${{ matrix.env }}
         working-directory: firmware
+        # The arduino-pico framework bundles the iLabs_Hearth library. The
+        # library finder ignores #ifdef, so NodeDB.cpp's <Preferences.h> (inside
+        # an ARCH_ESP32 block) resolves to Hearth, which #errors unless a serial
+        # port is named. Name one; the firmware never calls into Hearth.
+        env:
+          PLATFORMIO_BUILD_FLAGS: -DHEARTH_SERIAL_PORT=Serial1
         run: pio run -e ${{ matrix.env }}
       - name: Upload firmware binary
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.env }}
-          path: firmware/.pio/build/${{ matrix.env }}/firmware.bin
-          if-no-files-found: ignore
+          # PlatformIO's post-build step renames the image to
+          # firmware-<board>-<version>.<hash>.<ext>, so a literal "firmware.bin"
+          # never matched and every run silently uploaded nothing. Extensions
+          # differ per platform: esp32 gives .bin (+ .factory.bin), nrf52840
+          # gives .hex/.uf2, rp2040/rp2350 give .bin/.uf2, stm32 gives .bin/.hex.
+          # .elf is deliberately left out -- debug symbols, tens of MB.
+          path: |
+            firmware/.pio/build/${{ matrix.env }}/firmware-*.bin
+            firmware/.pio/build/${{ matrix.env }}/firmware-*.hex
+            firmware/.pio/build/${{ matrix.env }}/firmware-*.uf2
+          # Fail loudly rather than "ignore": every board produces at least one
+          # of the three, so no match means the naming changed again.
+          if-no-files-found: error
           retention-days: 30
